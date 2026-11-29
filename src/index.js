@@ -101,13 +101,58 @@ function getGuildEvents(guildId) {
 }
 
 function getGuildSettings(guildId) {
-  if (!settings[guildId]) {
+  if (!settings[guildId] || typeof settings[guildId] !== "object") {
     settings[guildId] = {
-      classes: defaultClasses.map(c => ({ ...c }))
+      classes: defaultClasses.map(c => ({ ...c })),
+      templates: {}
     };
   }
 
+  if (!Array.isArray(settings[guildId].classes) || !settings[guildId].classes.length) {
+    settings[guildId].classes = defaultClasses.map(c => ({ ...c }));
+  }
+
+  if (!settings[guildId].templates || typeof settings[guildId].templates !== "object") {
+    settings[guildId].templates = {};
+  }
+
   return settings[guildId];
+}
+
+function findTemplateEntry(guildId, templateName) {
+  const normalized = String(templateName || "").trim().toLowerCase();
+  if (!normalized) return null;
+
+  const templates = getGuildSettings(guildId).templates;
+  for (const [key, tpl] of Object.entries(templates)) {
+    if (
+      key.toLowerCase() === normalized ||
+      String(tpl?.name || "").toLowerCase() === normalized
+    ) {
+      return { key, tpl };
+    }
+  }
+
+  return null;
+}
+
+function findTemplate(guildId, templateName) {
+  return findTemplateEntry(guildId, templateName)?.tpl || null;
+}
+
+function extractTemplateTag(rawDescription) {
+  const match = String(rawDescription || "").match(/\[template:\s*([^\]]+)\]/i);
+  if (!match) {
+    return { templateName: "", cleanDescription: rawDescription };
+  }
+
+  const templateName = match[1].trim();
+  const cleanDescription = rawDescription
+    .replace(match[0], "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  return { templateName, cleanDescription };
 }
 
 const client = new Client({
@@ -117,7 +162,7 @@ const client = new Client({
 const commands = [
   new SlashCommandBuilder()
     .setName("painel")
-    .setDescription("Publica o painel de eventos")
+    .setDescription("Exibe o painel privado de eventos")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
 ];
 
@@ -177,7 +222,21 @@ function formatClassesForInput(classes) {
     .join("\n");
 }
 
-function makePanel() {
+function makePanel(guildId) {
+  const guildSettings = getGuildSettings(guildId);
+  const templateEntries = Object.values(guildSettings.templates);
+
+  const templatesText = templateEntries.length
+    ? templateEntries
+        .map(tpl => {
+          const clsResumo = (tpl.classes || [])
+            .map(c => `${c.emoji} ${c.name}${c.limit ? ` (${c.limit})` : ""}`)
+            .join(", ");
+          return `• **${tpl.name}**${tpl.title ? ` — _${tpl.title}_` : ""}\n  ${clsResumo || "_Sem classes_"}`;
+        })
+        .join("\n")
+    : "_Nenhum template salvo ainda._";
+
   const embed = new EmbedBuilder()
     .setColor(0x5865f2)
     .setAuthor({
@@ -187,7 +246,11 @@ function makePanel() {
     .setDescription(
       "⚔️ **PAINEL DE EVENTOS**\n\n" +
       "➕ Criar um novo evento.\n" +
-      "⚙️ Configurar nomes, emojis e limites das classes.\n\n" +
+      "📋 Salvar ou editar templates de eventos/classes.\n" +
+      "🗑️ Excluir um template salvo.\n" +
+      "⚙️ Configurar classes padrão do servidor.\n\n" +
+      `📋 **Templates salvos:**\n${templatesText}\n\n` +
+      "💡 Dica: para aplicar um template ao criar evento, use `[template:Nome]` na descrição.\n\n" +
       "Escolha uma opção abaixo."
     );
 
@@ -197,6 +260,18 @@ function makePanel() {
       .setLabel("Criar Evento")
       .setEmoji("➕")
       .setStyle(ButtonStyle.Primary),
+
+    new ButtonBuilder()
+      .setCustomId("event_templates")
+      .setLabel("Templates")
+      .setEmoji("📋")
+      .setStyle(ButtonStyle.Secondary),
+
+    new ButtonBuilder()
+      .setCustomId("template_delete")
+      .setLabel("Excluir Template")
+      .setEmoji("🗑️")
+      .setStyle(ButtonStyle.Danger),
 
     new ButtonBuilder()
       .setCustomId("event_settings")
@@ -354,6 +429,7 @@ function makeEventComponents(event) {
       .setStyle(ButtonStyle.Secondary)
   );
 
+  // Garante que a linha de ações sempre tenha espaço (máx. 5 ActionRows por mensagem).
   if (rows.length >= 5) {
     rows.pop();
   }
@@ -402,7 +478,7 @@ function buildModal(customId, guildId, event = null) {
       "Descrição",
       TextInputStyle.Paragraph,
       event?.description || "",
-      "Informações do evento",
+      event ? "Informações do evento" : "Informações (opcional: [template:Nome])",
       false
     ],
     [
@@ -441,6 +517,106 @@ function buildModal(customId, guildId, event = null) {
       new ActionRowBuilder().addComponents(input)
     );
   }
+
+  return modal;
+}
+
+function buildTemplateModal(guildId) {
+  const modal = new ModalBuilder()
+    .setCustomId("template_modal")
+    .setTitle("Salvar ou editar template");
+
+  const defaultClassesText = formatClassesForInput(
+    getGuildSettings(guildId).classes
+  );
+
+  const fields = [
+    [
+      "name",
+      "Nome do template",
+      TextInputStyle.Short,
+      "",
+      "Ex: Avalon, ZvZ, HCE",
+      true
+    ],
+    [
+      "title",
+      "Título padrão do evento (opcional)",
+      TextInputStyle.Short,
+      "",
+      "Ex: Dungeon Avalônica 8.3",
+      false
+    ],
+    [
+      "description",
+      "Descrição padrão (opcional)",
+      TextInputStyle.Paragraph,
+      "",
+      "Regras, IP mínimo, call, etc.",
+      false
+    ],
+    [
+      "classes",
+      "Classes (emoji | nome | vagas opcional)",
+      TextInputStyle.Paragraph,
+      defaultClassesText,
+      "💚 | HEALER | 2\n🛡️ | TANK | 1\n⚔️ | DPS",
+      true
+    ]
+  ];
+
+  for (const [
+    id,
+    label,
+    style,
+    value,
+    placeholder,
+    required
+  ] of fields) {
+    const input = new TextInputBuilder()
+      .setCustomId(id)
+      .setLabel(label)
+      .setStyle(style)
+      .setRequired(required)
+      .setMaxLength(
+        id === "description" || id === "classes" ? 1000 : 100
+      )
+      .setPlaceholder(placeholder);
+
+    if (value) {
+      input.setValue(value.slice(0, 1000));
+    }
+
+    modal.addComponents(
+      new ActionRowBuilder().addComponents(input)
+    );
+  }
+
+  return modal;
+}
+
+function buildDeleteTemplateModal(guildId) {
+  const modal = new ModalBuilder()
+    .setCustomId("template_delete_modal")
+    .setTitle("Excluir template");
+
+  const savedNames = Object.values(getGuildSettings(guildId).templates)
+    .map(t => t.name)
+    .filter(Boolean);
+
+  const input = new TextInputBuilder()
+    .setCustomId("name")
+    .setLabel("Nome do template para excluir")
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true)
+    .setMaxLength(100)
+    .setPlaceholder(
+      savedNames.length ? `Ex: ${savedNames.slice(0, 3).join(", ")}` : "Digite o nome do template"
+    );
+
+  modal.addComponents(
+    new ActionRowBuilder().addComponents(input)
+  );
 
   return modal;
 }
@@ -590,7 +766,7 @@ client.on("interactionCreate", async interaction => {
     const guildId = interaction.guildId;
     const guildEvents = getGuildEvents(guildId);
 
-    // COMANDO /PAINEL
+    // COMANDO /PAINEL (APENAS PARA QUEM USOU)
     if (
       interaction.isChatInputCommand() &&
       interaction.commandName === "painel"
@@ -606,17 +782,8 @@ client.on("interactionCreate", async interaction => {
         });
       }
 
-      if (!interaction.channel || !interaction.channel.isSendable()) {
-        return interaction.reply({
-          content: "Não consigo enviar mensagens neste canal.",
-          flags: MessageFlags.Ephemeral
-        });
-      }
-
-      await interaction.channel.send(makePanel());
-
       return interaction.reply({
-        content: "Painel publicado!",
+        ...makePanel(guildId),
         flags: MessageFlags.Ephemeral
       });
     }
@@ -629,6 +796,123 @@ client.on("interactionCreate", async interaction => {
       return interaction.showModal(
         buildModal("event_modal:new", guildId)
       );
+    }
+
+    // BOTÃO TEMPLATES
+    if (
+      interaction.isButton() &&
+      interaction.customId === "event_templates"
+    ) {
+      return interaction.showModal(
+        buildTemplateModal(guildId)
+      );
+    }
+
+    // BOTÃO EXCLUIR TEMPLATE
+    if (
+      interaction.isButton() &&
+      interaction.customId === "template_delete"
+    ) {
+      const templates = getGuildSettings(guildId).templates;
+      if (!Object.keys(templates).length) {
+        return interaction.reply({
+          content: "Não há nenhum template salvo neste servidor.",
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      return interaction.showModal(
+        buildDeleteTemplateModal(guildId)
+      );
+    }
+
+    // CONFIRMAR EXCLUSÃO DE TEMPLATE
+    if (
+      interaction.isModalSubmit() &&
+      interaction.customId === "template_delete_modal"
+    ) {
+      const targetName = interaction.fields
+        .getTextInputValue("name")
+        .trim();
+
+      const found = findTemplateEntry(guildId, targetName);
+      if (!found) {
+        return interaction.reply({
+          content: `Template "${targetName}" não encontrado neste servidor.`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      const guildSettings = getGuildSettings(guildId);
+      const removedLabel = found.tpl?.name || found.key;
+      delete guildSettings.templates[found.key];
+
+      await saveSettings();
+
+      return interaction.reply({
+        content: `🗑️ Template **${removedLabel}** excluído com sucesso!`,
+        flags: MessageFlags.Ephemeral
+      });
+    }
+
+    // SALVAR OU EDITAR TEMPLATE
+    if (
+      interaction.isModalSubmit() &&
+      interaction.customId === "template_modal"
+    ) {
+      try {
+        const name = interaction.fields
+          .getTextInputValue("name")
+          .trim();
+
+        const title = interaction.fields
+          .getTextInputValue("title")
+          .trim();
+
+        const description = interaction.fields
+          .getTextInputValue("description")
+          .trim();
+
+        const classes = parseClasses(
+          interaction.fields.getTextInputValue("classes")
+        ).map(c => ({
+          emoji: c.emoji,
+          name: c.name,
+          limit: c.limit
+        }));
+
+        if (!name) {
+          return interaction.reply({
+            content: "Informe um nome para o template.",
+            flags: MessageFlags.Ephemeral
+          });
+        }
+
+        const guildSettings = getGuildSettings(guildId);
+        const existingEntry = findTemplateEntry(guildId, name);
+        const storageKey = existingEntry ? existingEntry.key : name;
+
+        guildSettings.templates[storageKey] = {
+          name,
+          title,
+          description,
+          classes,
+          updatedBy: interaction.user.id,
+          updatedAt: new Date().toISOString()
+        };
+
+        await saveSettings();
+
+        return interaction.reply({
+          content: `📋 Template **${name}** salvo com sucesso! Para usá-lo, inclua \`[template:${name}]\` na descrição ao criar um evento.`,
+          flags: MessageFlags.Ephemeral
+        });
+      } catch (error) {
+        return interaction.reply({
+          content: error.message,
+          flags: MessageFlags.Ephemeral
+        });
+      }
     }
 
     // BOTÃO CONFIGURAR CLASSES
@@ -877,7 +1161,7 @@ client.on("interactionCreate", async interaction => {
     ) {
       const eventId = interaction.customId.split(":")[1];
 
-      const title = interaction.fields
+      let title = interaction.fields
         .getTextInputValue("title")
         .trim();
 
@@ -889,26 +1173,17 @@ client.on("interactionCreate", async interaction => {
         .getTextInputValue("time")
         .trim();
 
-      const description = interaction.fields
+      let description = interaction.fields
         .getTextInputValue("description")
+        .trim();
+
+      const rawClassesInput = interaction.fields
+        .getTextInputValue("classes")
         .trim();
 
       if (!validDateTime(date, time)) {
         return interaction.reply({
           content: "Data ou horário inválido. Use DD/MM/AAAA e HH:MM.",
-          flags: MessageFlags.Ephemeral
-        });
-      }
-
-      let classes;
-
-      try {
-        classes = parseClasses(
-          interaction.fields.getTextInputValue("classes")
-        );
-      } catch (error) {
-        return interaction.reply({
-          content: error.message,
           flags: MessageFlags.Ephemeral
         });
       }
@@ -920,6 +1195,40 @@ client.on("interactionCreate", async interaction => {
             content: "Não consigo publicar eventos neste canal.",
             flags: MessageFlags.Ephemeral
           });
+        }
+
+        const { templateName, cleanDescription } = extractTemplateTag(description);
+        description = cleanDescription;
+
+        let classes;
+
+        if (templateName) {
+          const tpl = findTemplate(guildId, templateName);
+          if (!tpl) {
+            return interaction.reply({
+              content: `Template "${templateName}" não encontrado neste servidor.`,
+              flags: MessageFlags.Ephemeral
+            });
+          }
+
+          if (!title && tpl.title) title = tpl.title;
+          if (!description && tpl.description) description = tpl.description;
+
+          classes = tpl.classes.map(c => ({
+            emoji: c.emoji,
+            name: c.name,
+            limit: c.limit ?? null,
+            users: []
+          }));
+        } else {
+          try {
+            classes = parseClasses(rawClassesInput);
+          } catch (error) {
+            return interaction.reply({
+              content: error.message,
+              flags: MessageFlags.Ephemeral
+            });
+          }
         }
 
         const id = `${Date.now()}-${interaction.user.id}`;
@@ -978,6 +1287,16 @@ client.on("interactionCreate", async interaction => {
       if (event.closed) {
         return interaction.reply({
           content: "Este evento já foi encerrado e não pode ser editado.",
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      let classes;
+      try {
+        classes = parseClasses(rawClassesInput);
+      } catch (error) {
+        return interaction.reply({
+          content: error.message,
           flags: MessageFlags.Ephemeral
         });
       }
