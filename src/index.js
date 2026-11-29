@@ -1,16 +1,16 @@
-
 const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-  ModalBuilder, TextInputBuilder, TextInputStyle, PermissionFlagsBits
+  ModalBuilder, TextInputBuilder, TextInputStyle, PermissionFlagsBits,
+  MessageFlags
 } = require("discord.js");
 
 const express = require("express");
-const fs = require("node:fs");
-const path = require("node:path");
+const { Pool } = require("pg");
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
+const DATABASE_URL = process.env.DATABASE_URL;
 const GUILD_IDS = (process.env.GUILD_ID || "")
   .split(",")
   .map(id => id.trim())
@@ -18,82 +18,78 @@ const GUILD_IDS = (process.env.GUILD_ID || "")
 
 const PORT = process.env.PORT || 10000;
 
-if (!TOKEN || !CLIENT_ID) {
-  console.error("Configure DISCORD_TOKEN e CLIENT_ID.");
+if (!TOKEN || !CLIENT_ID || !DATABASE_URL) {
+  console.error("Configure DISCORD_TOKEN, CLIENT_ID e DATABASE_URL.");
   process.exit(1);
 }
 
-const dataDir = path.join(__dirname, "..", "data");
-const dataFile = path.join(dataDir, "events.json");
-const configFile = path.join(dataDir, "config.json");
+const pool = new Pool({
+  connectionString: DATABASE_URL,
+  ssl: { rejectUnauthorized: false }
+});
 
 const defaultClasses = [
-  { emoji: "💚", name: "HEALER" },
-  { emoji: "🛡️", name: "TANK" },
-  { emoji: "⚔️", name: "DPSs" }
+  { emoji: "💚", name: "HEALER", limit: null },
+  { emoji: "🛡️", name: "TANK", limit: null },
+  { emoji: "⚔️", name: "DPS", limit: null }
 ];
 
-fs.mkdirSync(dataDir, { recursive: true });
-
-if (!fs.existsSync(dataFile)) {
-  fs.writeFileSync(dataFile, "{}");
-}
-
-if (!fs.existsSync(configFile)) {
-  fs.writeFileSync(
-    configFile,
-    JSON.stringify({ classes: defaultClasses }, null, 2)
-  );
-}
-
-function loadJSON(file, fallback) {
-  try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return fallback;
-  }
-}
-
-const savedEvents = loadJSON(dataFile, {});
-const savedSettings = loadJSON(configFile, {});
-const firstGuildId = GUILD_IDS[0] || "legacy";
-
-// Migração dos eventos antigos para o primeiro servidor configurado.
 let events = {};
-
-const hasFlatEvents = Object.values(savedEvents).some(value =>
-  value &&
-  typeof value === "object" &&
-  !Array.isArray(value) &&
-  value.id
-);
-
-if (hasFlatEvents) {
-  events[firstGuildId] = savedEvents;
-
-  for (const event of Object.values(events[firstGuildId])) {
-    event.guildId ||= firstGuildId;
-  }
-} else {
-  events = savedEvents || {};
-}
-
-// Migração das configurações antigas.
 let settings = {};
 
-if (Array.isArray(savedSettings.classes)) {
-  const ids = GUILD_IDS.length ? GUILD_IDS : [firstGuildId];
+// Fila simples para garantir ordem nas gravações simultâneas no banco.
+let writeQueue = Promise.resolve();
 
-  for (const guildId of ids) {
-    settings[guildId] = {
-      classes: savedSettings.classes.map(c => ({
-        emoji: c.emoji,
-        name: c.name
-      }))
-    };
+function persistKey(key, payload) {
+  const serialized = JSON.stringify(payload);
+
+  writeQueue = writeQueue
+    .then(() =>
+      pool.query(
+        `INSERT INTO bot_storage (key, value, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (key)
+         DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [key, serialized]
+      )
+    )
+    .catch(err => {
+      console.error(`Erro ao salvar "${key}" no Neon:`, err.message);
+    });
+
+  return writeQueue;
+}
+
+function saveData() {
+  return persistKey("events", events);
+}
+
+function saveSettings() {
+  return persistKey("settings", settings);
+}
+
+async function initDatabase() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS bot_storage (
+      key TEXT PRIMARY KEY,
+      value JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+
+  const res = await pool.query("SELECT key, value FROM bot_storage");
+
+  for (const row of res.rows) {
+    if (row.key === "events" && row.value && typeof row.value === "object") {
+      events = row.value;
+    }
+
+    if (row.key === "settings" && row.value && typeof row.value === "object") {
+      settings = row.value;
+    }
   }
-} else {
-  settings = savedSettings || {};
+
+  console.log("Banco de dados Neon conectado e dados carregados.");
 }
 
 function getGuildEvents(guildId) {
@@ -112,14 +108,6 @@ function getGuildSettings(guildId) {
   }
 
   return settings[guildId];
-}
-
-function saveData() {
-  fs.writeFileSync(dataFile, JSON.stringify(events, null, 2));
-}
-
-function saveSettings() {
-  fs.writeFileSync(configFile, JSON.stringify(settings, null, 2));
 }
 
 const client = new Client({
@@ -156,7 +144,7 @@ async function registerCommands() {
   }
 }
 
-// Converte horário de Brasília (UTC-3) para timestamp Unix.
+// Converte horário de Brasília (BRT / UTC-3) para timestamp Unix.
 function getEventTimestamp(date, time) {
   const [day, month, year] = date.split("/").map(Number);
   const [hour, minute] = time.split(":").map(Number);
@@ -164,6 +152,29 @@ function getEventTimestamp(date, time) {
   return Math.floor(
     Date.UTC(year, month - 1, day, hour + 3, minute) / 1000
   );
+}
+
+function parseButtonEmoji(rawEmoji) {
+  const trimmed = String(rawEmoji || "").trim();
+  const customMatch = trimmed.match(/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/);
+
+  if (customMatch) {
+    return {
+      animated: Boolean(customMatch[1]),
+      name: customMatch[2],
+      id: customMatch[3]
+    };
+  }
+
+  return trimmed;
+}
+
+function formatClassesForInput(classes) {
+  return classes
+    .map(c =>
+      c.limit ? `${c.emoji} | ${c.name} | ${c.limit}` : `${c.emoji} | ${c.name}`
+    )
+    .join("\n");
 }
 
 function makePanel() {
@@ -176,7 +187,7 @@ function makePanel() {
     .setDescription(
       "⚔️ **PAINEL DE EVENTOS**\n\n" +
       "➕ Criar um novo evento.\n" +
-      "⚙️ Configurar nomes e emojis das classes.\n\n" +
+      "⚙️ Configurar nomes, emojis e limites das classes.\n\n" +
       "Escolha uma opção abaixo."
     );
 
@@ -215,17 +226,31 @@ function parseClasses(raw) {
   }
 
   return lines.map(line => {
-    const splitAt = line.indexOf("|");
+    const parts = line.split("|").map(part => part.trim());
 
-    if (splitAt < 1 || splitAt === line.length - 1) {
+    if (parts.length < 2 || parts.length > 3 || !parts[0] || !parts[1]) {
       throw new Error(
-        `Formato inválido: "${line}". Use emoji | nome.`
+        `Formato inválido: "${line}". Use emoji | nome ou emoji | nome | vagas.`
       );
     }
 
+    const [emoji, name, limitRaw] = parts;
+    let limit = null;
+
+    if (limitRaw !== undefined && limitRaw !== "") {
+      if (!/^\d+$/.test(limitRaw) || Number(limitRaw) <= 0) {
+        throw new Error(
+          `Limite inválido na classe "${name}": "${limitRaw}". Informe um número inteiro maior que 0.`
+        );
+      }
+
+      limit = Number(limitRaw);
+    }
+
     return {
-      emoji: line.slice(0, splitAt).trim(),
-      name: line.slice(splitAt + 1).trim(),
+      emoji,
+      name,
+      limit,
       users: []
     };
   });
@@ -233,17 +258,20 @@ function parseClasses(raw) {
 
 function makeEventEmbed(event) {
   const timestamp = getEventTimestamp(event.date, event.time);
+  const isClosed = Boolean(event.closed);
 
   const embed = new EmbedBuilder()
-    .setColor(0x5865f2)
+    .setColor(isClosed ? 0x747f8d : 0x5865f2)
     .setAuthor({
       name: "ALBION CONTENTS",
       iconURL: client.user.displayAvatarURL()
     })
-    .setTitle(event.title)
+    .setTitle(isClosed ? `🔒 [ENCERRADO] ${event.title}` : event.title)
     .setDescription(
-      `📅 **${event.date} às ${event.time}**\n` +
-      `⏳ **Tempo restante:** <t:${timestamp}:R>\n` +
+      `📅 **${event.date} às ${event.time} (BRT)**\n` +
+      (isClosed
+        ? "🔒 **Status:** Evento encerrado\n"
+        : `⏳ **Tempo restante:** <t:${timestamp}:R>\n`) +
       `${event.description ? `📝 ${event.description}\n` : ""}\n` +
       "**Inscrições por classe**"
     )
@@ -254,13 +282,15 @@ function makeEventEmbed(event) {
 
   for (const cls of event.classes) {
     const users = cls.users || [];
+    const countLabel = cls.limit ? `${users.length}/${cls.limit}` : `${users.length}`;
+    const fullTag = cls.limit && users.length >= cls.limit ? " (LOTADA)" : "";
 
     const mentions = users.length
       ? users.map(id => `<@${id}>`).join("\n")
       : "_Ninguém inscrito ainda_";
 
     embed.addFields({
-      name: `${cls.emoji} ${cls.name} • ${users.length}`,
+      name: `${cls.emoji} ${cls.name} • ${countLabel}${fullTag}`,
       value: mentions.slice(0, 1024)
     });
   }
@@ -269,18 +299,29 @@ function makeEventEmbed(event) {
 }
 
 function makeEventComponents(event) {
+  if (event.closed) {
+    return [];
+  }
+
   const rows = [];
   let current = new ActionRowBuilder();
 
   for (let i = 0; i < event.classes.length; i++) {
     const cls = event.classes[i];
+    const users = cls.users || [];
+    const isFull = Boolean(cls.limit && users.length >= cls.limit);
+
+    const buttonLabel = cls.limit
+      ? `${cls.name} (${users.length}/${cls.limit})`
+      : cls.name;
 
     current.addComponents(
       new ButtonBuilder()
         .setCustomId(`join:${event.id}:${i}`)
-        .setLabel(cls.name.slice(0, 80))
-        .setEmoji(cls.emoji)
-        .setStyle(ButtonStyle.Primary)
+        .setLabel(buttonLabel.slice(0, 80))
+        .setEmoji(parseButtonEmoji(cls.emoji))
+        .setStyle(isFull ? ButtonStyle.Secondary : ButtonStyle.Primary)
+        .setDisabled(isFull)
     );
 
     if (current.components.length === 5) {
@@ -304,12 +345,20 @@ function makeEventComponents(event) {
       .setCustomId(`edit:${event.id}`)
       .setLabel("Editar")
       .setEmoji("✏️")
+      .setStyle(ButtonStyle.Secondary),
+
+    new ButtonBuilder()
+      .setCustomId(`close:${event.id}`)
+      .setLabel("Encerrar")
+      .setEmoji("🔒")
       .setStyle(ButtonStyle.Secondary)
   );
 
-  if (rows.length < 5) {
-    rows.push(actions);
+  if (rows.length >= 5) {
+    rows.pop();
   }
+
+  rows.push(actions);
 
   return rows;
 }
@@ -319,10 +368,9 @@ function buildModal(customId, guildId, event = null) {
     .setCustomId(customId)
     .setTitle(event ? "Editar evento" : "Criar evento");
 
-  const defaultClassesText = getGuildSettings(guildId)
-    .classes
-    .map(c => `${c.emoji} | ${c.name}`)
-    .join("\n");
+  const defaultClassesText = formatClassesForInput(
+    getGuildSettings(guildId).classes
+  );
 
   const fields = [
     [
@@ -335,7 +383,7 @@ function buildModal(customId, guildId, event = null) {
     ],
     [
       "date",
-      "Data",
+      "Data (BRT)",
       TextInputStyle.Short,
       event?.date || "",
       "DD/MM/AAAA",
@@ -343,7 +391,7 @@ function buildModal(customId, guildId, event = null) {
     ],
     [
       "time",
-      "Horário",
+      "Horário (BRT / UTC-3)",
       TextInputStyle.Short,
       event?.time || "",
       "HH:MM",
@@ -359,12 +407,10 @@ function buildModal(customId, guildId, event = null) {
     ],
     [
       "classes",
-      "Emojis e nomes das classes",
+      "Classes (emoji | nome | vagas opcional)",
       TextInputStyle.Paragraph,
-      event
-        ? event.classes.map(c => `${c.emoji} | ${c.name}`).join("\n")
-        : defaultClassesText,
-      "emoji | nome (uma classe por linha)",
+      event ? formatClassesForInput(event.classes) : defaultClassesText,
+      "💚 | HEALER | 2\n🛡️ | TANK | 1\n⚔️ | DPS",
       true
     ]
   ];
@@ -406,18 +452,13 @@ function buildSettingsModal(guildId) {
 
   const input = new TextInputBuilder()
     .setCustomId("classes")
-    .setLabel("Emojis e nomes padrão")
+    .setLabel("Classes padrão (emoji | nome | vagas)")
     .setStyle(TextInputStyle.Paragraph)
     .setRequired(true)
     .setMaxLength(1000)
-    .setValue(
-      getGuildSettings(guildId)
-        .classes
-        .map(c => `${c.emoji} | ${c.name}`)
-        .join("\n")
-    )
+    .setValue(formatClassesForInput(getGuildSettings(guildId).classes))
     .setPlaceholder(
-      "💚 | HEALER\n🛡️ | TANK\n⚔️ | DPS"
+      "💚 | HEALER | 2\n🛡️ | TANK | 1\n⚔️ | DPS"
     );
 
   modal.addComponents(
@@ -473,7 +514,7 @@ async function checkEventNotifications() {
 
   for (const guildEvents of Object.values(events)) {
     for (const event of Object.values(guildEvents || {})) {
-      if (!event || event.noticeSent) {
+      if (!event || event.noticeSent || event.closed) {
         continue;
       }
 
@@ -492,7 +533,7 @@ async function checkEventNotifications() {
             event.channelId
           );
 
-          if (!channel || !channel.isTextBased()) {
+          if (!channel || !channel.isTextBased() || !channel.isSendable()) {
             continue;
           }
 
@@ -505,7 +546,7 @@ async function checkEventNotifications() {
             .setTitle("⏰ EVENTO COMEÇANDO EM BREVE!")
             .setDescription(
               `**${event.title}**\n\n` +
-              `📅 ${event.date} às ${event.time}\n` +
+              `📅 ${event.date} às ${event.time} (BRT)\n` +
               "⏳ Faltam aproximadamente 30 minutos!\n\n" +
               `${mentions || "Nenhum jogador inscrito."}`
             )
@@ -519,7 +560,7 @@ async function checkEventNotifications() {
           event.noticeSent = true;
           event.noticeSentAt = new Date().toISOString();
 
-          saveData();
+          await saveData();
 
           console.log(`Aviso enviado: ${event.title}`);
         } catch (error) {
@@ -539,7 +580,7 @@ client.on("interactionCreate", async interaction => {
       if (interaction.isRepliable()) {
         await interaction.reply({
           content: "Este recurso só funciona dentro de um servidor.",
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
         });
       }
 
@@ -561,7 +602,14 @@ client.on("interactionCreate", async interaction => {
       ) {
         return interaction.reply({
           content: "Você precisa ser administrador.",
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (!interaction.channel || !interaction.channel.isSendable()) {
+        return interaction.reply({
+          content: "Não consigo enviar mensagens neste canal.",
+          flags: MessageFlags.Ephemeral
         });
       }
 
@@ -569,7 +617,7 @@ client.on("interactionCreate", async interaction => {
 
       return interaction.reply({
         content: "Painel publicado!",
-        ephemeral: true
+        flags: MessageFlags.Ephemeral
       });
     }
 
@@ -595,7 +643,7 @@ client.on("interactionCreate", async interaction => {
       ) {
         return interaction.reply({
           content: "Somente administradores podem configurar as classes.",
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
         });
       }
 
@@ -616,7 +664,7 @@ client.on("interactionCreate", async interaction => {
       ) {
         return interaction.reply({
           content: "Você não tem permissão para alterar as classes.",
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
         });
       }
 
@@ -627,19 +675,20 @@ client.on("interactionCreate", async interaction => {
 
         getGuildSettings(guildId).classes = classes.map(c => ({
           emoji: c.emoji,
-          name: c.name
+          name: c.name,
+          limit: c.limit
         }));
 
-        saveSettings();
+        await saveSettings();
 
         return interaction.reply({
-          content: "⚙️ Classes e emojis salvos neste servidor!",
-          ephemeral: true
+          content: "⚙️ Classes, emojis e limites salvos neste servidor!",
+          flags: MessageFlags.Ephemeral
         });
       } catch (error) {
         return interaction.reply({
           content: error.message,
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
         });
       }
     }
@@ -658,7 +707,31 @@ client.on("interactionCreate", async interaction => {
       if (!event || !event.classes[classIndex]) {
         return interaction.reply({
           content: "Evento não encontrado neste servidor.",
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (event.closed) {
+        return interaction.reply({
+          content: "Este evento já foi encerrado.",
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      const targetClass = event.classes[classIndex];
+      targetClass.users = targetClass.users || [];
+
+      if (targetClass.users.includes(interaction.user.id)) {
+        return interaction.reply({
+          content: `Você já está inscrito em ${targetClass.emoji} ${targetClass.name}.`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (targetClass.limit && targetClass.users.length >= targetClass.limit) {
+        return interaction.reply({
+          content: `As vagas para ${targetClass.emoji} ${targetClass.name} já estão esgotadas (${targetClass.users.length}/${targetClass.limit}).`,
+          flags: MessageFlags.Ephemeral
         });
       }
 
@@ -668,20 +741,18 @@ client.on("interactionCreate", async interaction => {
         );
       }
 
-      event.classes[classIndex].users.push(
-        interaction.user.id
-      );
+      targetClass.users.push(interaction.user.id);
 
-      saveData();
+      await saveData();
 
       await refreshEvent(event);
 
       return interaction.reply({
         content:
           `Inscrição confirmada: ` +
-          `${event.classes[classIndex].emoji} ` +
-          `${event.classes[classIndex].name}.`,
-        ephemeral: true
+          `${targetClass.emoji} ` +
+          `${targetClass.name}.`,
+        flags: MessageFlags.Ephemeral
       });
     }
 
@@ -696,7 +767,14 @@ client.on("interactionCreate", async interaction => {
       if (!event) {
         return interaction.reply({
           content: "Evento não encontrado neste servidor.",
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (event.closed) {
+        return interaction.reply({
+          content: "Este evento já foi encerrado.",
+          flags: MessageFlags.Ephemeral
         });
       }
 
@@ -706,17 +784,17 @@ client.on("interactionCreate", async interaction => {
         );
       }
 
-      saveData();
+      await saveData();
 
       await refreshEvent(event);
 
       return interaction.reply({
         content: "Você saiu do evento.",
-        ephemeral: true
+        flags: MessageFlags.Ephemeral
       });
     }
 
-    // EDITAR EVENTO
+    // EDITAR EVENTO (SOMENTE O CRIADOR)
     if (
       interaction.isButton() &&
       interaction.customId.startsWith("edit:")
@@ -727,28 +805,69 @@ client.on("interactionCreate", async interaction => {
       if (!event) {
         return interaction.reply({
           content: "Evento não encontrado neste servidor.",
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
         });
       }
 
-      const isAdmin =
-        interaction.memberPermissions?.has(
-          PermissionFlagsBits.ManageGuild
-        );
-
-      if (
-        interaction.user.id !== event.createdBy &&
-        !isAdmin
-      ) {
+      if (event.closed) {
         return interaction.reply({
-          content: "Somente o criador ou administrador pode editar.",
-          ephemeral: true
+          content: "Este evento já foi encerrado e não pode ser editado.",
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (interaction.user.id !== event.createdBy) {
+        return interaction.reply({
+          content: "Somente quem criou o evento pode editá-lo.",
+          flags: MessageFlags.Ephemeral
         });
       }
 
       return interaction.showModal(
         buildModal(`event_modal:${eventId}`, guildId, event)
       );
+    }
+
+    // ENCERRAR EVENTO (SOMENTE O CRIADOR)
+    if (
+      interaction.isButton() &&
+      interaction.customId.startsWith("close:")
+    ) {
+      const eventId = interaction.customId.split(":")[1];
+      const event = guildEvents[eventId];
+
+      if (!event) {
+        return interaction.reply({
+          content: "Evento não encontrado neste servidor.",
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (interaction.user.id !== event.createdBy) {
+        return interaction.reply({
+          content: "Somente quem criou o evento pode encerrá-lo.",
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (event.closed) {
+        return interaction.reply({
+          content: "Este evento já está encerrado.",
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      event.closed = true;
+      event.closedAt = new Date().toISOString();
+
+      await saveData();
+
+      await refreshEvent(event);
+
+      return interaction.reply({
+        content: "🔒 Evento encerrado com sucesso!",
+        flags: MessageFlags.Ephemeral
+      });
     }
 
     // CRIAR OU SALVAR EDIÇÃO DO EVENTO
@@ -777,7 +896,7 @@ client.on("interactionCreate", async interaction => {
       if (!validDateTime(date, time)) {
         return interaction.reply({
           content: "Data ou horário inválido. Use DD/MM/AAAA e HH:MM.",
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
         });
       }
 
@@ -790,12 +909,19 @@ client.on("interactionCreate", async interaction => {
       } catch (error) {
         return interaction.reply({
           content: error.message,
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
         });
       }
 
       // NOVO EVENTO
       if (eventId === "new") {
+        if (!interaction.channel || !interaction.channel.isSendable()) {
+          return interaction.reply({
+            content: "Não consigo publicar eventos neste canal.",
+            flags: MessageFlags.Ephemeral
+          });
+        }
+
         const id = `${Date.now()}-${interaction.user.id}`;
 
         const event = {
@@ -811,7 +937,8 @@ client.on("interactionCreate", async interaction => {
           createdAt: new Date().toISOString(),
           channelId: interaction.channelId,
           messageId: null,
-          noticeSent: false
+          noticeSent: false,
+          closed: false
         };
 
         const message = await interaction.channel.send({
@@ -823,21 +950,35 @@ client.on("interactionCreate", async interaction => {
 
         guildEvents[id] = event;
 
-        saveData();
+        await saveData();
 
         return interaction.reply({
           content: "Evento criado e publicado com sucesso!",
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
         });
       }
 
-      // EDITAR EVENTO EXISTENTE
+      // EDITAR EVENTO EXISTENTE (SOMENTE O CRIADOR)
       const event = guildEvents[eventId];
 
       if (!event) {
         return interaction.reply({
           content: "Evento não encontrado neste servidor.",
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (interaction.user.id !== event.createdBy) {
+        return interaction.reply({
+          content: "Somente quem criou o evento pode editá-lo.",
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      if (event.closed) {
+        return interaction.reply({
+          content: "Este evento já foi encerrado e não pode ser editado.",
+          flags: MessageFlags.Ephemeral
         });
       }
 
@@ -870,13 +1011,13 @@ client.on("interactionCreate", async interaction => {
         delete event.noticeSentAt;
       }
 
-      saveData();
+      await saveData();
 
       await refreshEvent(event);
 
       return interaction.reply({
         content: "Evento atualizado!",
-        ephemeral: true
+        flags: MessageFlags.Ephemeral
       });
     }
 
@@ -890,12 +1031,12 @@ client.on("interactionCreate", async interaction => {
       if (interaction.deferred || interaction.replied) {
         await interaction.followUp({
           content: message,
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
         }).catch(() => {});
       } else {
         await interaction.reply({
           content: message,
-          ephemeral: true
+          flags: MessageFlags.Ephemeral
         }).catch(() => {});
       }
     }
@@ -932,4 +1073,14 @@ client.once("clientReady", async () => {
   checkEventNotifications();
 });
 
-client.login(TOKEN);
+async function start() {
+  try {
+    await initDatabase();
+    await client.login(TOKEN);
+  } catch (error) {
+    console.error("Falha ao iniciar o bot:", error);
+    process.exit(1);
+  }
+}
+
+start();
