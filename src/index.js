@@ -156,7 +156,10 @@ function extractTemplateTag(rawDescription) {
 }
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds]
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildEmojisAndStickers
+  ]
 });
 
 const commands = [
@@ -196,6 +199,55 @@ function getEventTimestamp(date, time) {
   return Math.floor(
     Date.UTC(year, month - 1, day, hour + 3, minute) / 1000
   );
+}
+
+// Resolve automaticamente emojis customizados pelo nome (ex: FULGURANTE ou :FULGURANTE:)
+function resolveEmojiInput(rawEmoji, guild = null) {
+  const trimmed = String(rawEmoji || "").trim();
+  if (!trimmed) {
+    throw new Error("Emoji vazio.");
+  }
+
+  // Já está no formato <:nome:id> ou <a:nome:id>
+  if (/^<(a?):([a-zA-Z0-9_]+):(\d+)>$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  // Formato curto nome:id
+  const shortMatch = trimmed.match(/^([a-zA-Z0-9_]+):(\d+)$/);
+  if (shortMatch) {
+    return `<:${shortMatch[1]}:${shortMatch[2]}>`;
+  }
+
+  // Se digitou :NOME: ou NOME, tenta achar nos emojis do servidor atual e depois no cache global do bot
+  const colonNameMatch = trimmed.match(/^:([a-zA-Z0-9_]+):$/);
+  const plainNameMatch = trimmed.match(/^([a-zA-Z0-9_]{2,})$/);
+  const candidateName = colonNameMatch?.[1] || plainNameMatch?.[1];
+
+  if (candidateName) {
+    const lowerTarget = candidateName.toLowerCase();
+
+    const guildEmoji = guild?.emojis?.cache?.find(
+      e => e.name && e.name.toLowerCase() === lowerTarget
+    );
+    const globalEmoji =
+      guildEmoji ||
+      client.emojis.cache.find(
+        e => e.name && e.name.toLowerCase() === lowerTarget
+      );
+
+    if (globalEmoji) {
+      return globalEmoji.animated
+        ? `<a:${globalEmoji.name}:${globalEmoji.id}>`
+        : `<:${globalEmoji.name}:${globalEmoji.id}>`;
+    }
+
+    throw new Error(
+      `Não encontrei um emoji customizado chamado "${candidateName}" nos servidores do bot. Verifique o nome ou cole o emoji no formato <:nome:id>.`
+    );
+  }
+
+  return trimmed;
 }
 
 function parseButtonEmoji(rawEmoji) {
@@ -250,7 +302,9 @@ function makePanel(guildId) {
       "🗑️ Excluir um template salvo.\n" +
       "⚙️ Configurar classes padrão do servidor.\n\n" +
       `📋 **Templates salvos:**\n${templatesText}\n\n` +
-      "💡 Dica: para aplicar um template ao criar evento, use `[template:Nome]` na descrição.\n\n" +
+      "💡 Dicas:\n" +
+      "• Emojis do servidor podem ser escritos direto como `FULGURANTE` ou `:FULGURANTE:`.\n" +
+      "• Para usar um template ao criar evento, inclua `[template:Nome]` na descrição.\n\n" +
       "Escolha uma opção abaixo."
     );
 
@@ -292,7 +346,7 @@ function makePanel(guildId) {
   };
 }
 
-function parseClasses(raw) {
+function parseClasses(raw, guild = null) {
   const lines = raw
     .split("\n")
     .map(x => x.trim())
@@ -315,7 +369,8 @@ function parseClasses(raw) {
       );
     }
 
-    const [emoji, name, limitRaw] = parts;
+    const [rawEmoji, name, limitRaw] = parts;
+    const emoji = resolveEmojiInput(rawEmoji, guild);
     let limit = null;
 
     if (limitRaw !== undefined && limitRaw !== "") {
@@ -492,7 +547,7 @@ function buildModal(customId, guildId, event = null) {
       "Classes (emoji | nome | vagas opcional)",
       TextInputStyle.Paragraph,
       event ? formatClassesForInput(event.classes) : defaultClassesText,
-      "💚 | HEALER | 2\n🛡️ | TANK | 1\n⚔️ | DPS",
+      "FULGURANTE | DPS | 5\n🛡️ | TANK | 1\n💚 | HEALER | 2",
       true
     ]
   ];
@@ -566,7 +621,7 @@ function buildTemplateModal(guildId) {
       "Classes (emoji | nome | vagas opcional)",
       TextInputStyle.Paragraph,
       defaultClassesText,
-      "💚 | HEALER | 2\n🛡️ | TANK | 1\n⚔️ | DPS",
+      "FULGURANTE | DPS | 5\n🛡️ | TANK | 1\n💚 | HEALER | 2",
       true
     ]
   ];
@@ -666,7 +721,7 @@ function buildSettingsModal(guildId) {
     .setMaxLength(1000)
     .setValue(formatClassesForInput(getGuildSettings(guildId).classes))
     .setPlaceholder(
-      "💚 | HEALER | 2\n🛡️ | TANK | 1\n⚔️ | DPS"
+      "FULGURANTE | DPS | 5\n🛡️ | TANK | 1\n💚 | HEALER | 2"
     );
 
   modal.addComponents(
@@ -943,7 +998,8 @@ client.on("interactionCreate", async interaction => {
           .trim();
 
         const classes = parseClasses(
-          interaction.fields.getTextInputValue("classes")
+          interaction.fields.getTextInputValue("classes"),
+          interaction.guild
         ).map(c => ({
           emoji: c.emoji,
           name: c.name,
@@ -1023,7 +1079,8 @@ client.on("interactionCreate", async interaction => {
 
       try {
         const classes = parseClasses(
-          interaction.fields.getTextInputValue("classes")
+          interaction.fields.getTextInputValue("classes"),
+          interaction.guild
         );
 
         getGuildSettings(guildId).classes = classes.map(c => ({
@@ -1291,7 +1348,7 @@ client.on("interactionCreate", async interaction => {
           }));
         } else {
           try {
-            classes = parseClasses(rawClassesInput);
+            classes = parseClasses(rawClassesInput, interaction.guild);
           } catch (error) {
             return interaction.reply({
               content: error.message,
@@ -1362,7 +1419,7 @@ client.on("interactionCreate", async interaction => {
 
       let classes;
       try {
-        classes = parseClasses(rawClassesInput);
+        classes = parseClasses(rawClassesInput, interaction.guild);
       } catch (error) {
         return interaction.reply({
           content: error.message,
