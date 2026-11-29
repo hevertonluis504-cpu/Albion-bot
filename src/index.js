@@ -163,7 +163,6 @@ const commands = [
   new SlashCommandBuilder()
     .setName("painel")
     .setDescription("Exibe o painel privado de eventos")
-    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
 ];
 
 async function registerCommands() {
@@ -247,6 +246,7 @@ function makePanel(guildId) {
       "⚔️ **PAINEL DE EVENTOS**\n\n" +
       "➕ Criar um novo evento.\n" +
       "📋 Salvar ou editar templates de eventos/classes.\n" +
+      "👁️ Ver detalhes completos de um template salvo.\n" +
       "🗑️ Excluir um template salvo.\n" +
       "⚙️ Configurar classes padrão do servidor.\n\n" +
       `📋 **Templates salvos:**\n${templatesText}\n\n` +
@@ -265,6 +265,12 @@ function makePanel(guildId) {
       .setCustomId("event_templates")
       .setLabel("Templates")
       .setEmoji("📋")
+      .setStyle(ButtonStyle.Secondary),
+
+    new ButtonBuilder()
+      .setCustomId("template_view")
+      .setLabel("Ver Template")
+      .setEmoji("👁️")
       .setStyle(ButtonStyle.Secondary),
 
     new ButtonBuilder()
@@ -595,6 +601,32 @@ function buildTemplateModal(guildId) {
   return modal;
 }
 
+function buildViewTemplateModal(guildId) {
+  const modal = new ModalBuilder()
+    .setCustomId("template_view_modal")
+    .setTitle("Ver detalhes do template");
+
+  const savedNames = Object.values(getGuildSettings(guildId).templates)
+    .map(t => t.name)
+    .filter(Boolean);
+
+  const input = new TextInputBuilder()
+    .setCustomId("name")
+    .setLabel("Nome do template")
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true)
+    .setMaxLength(100)
+    .setPlaceholder(
+      savedNames.length ? `Ex: ${savedNames.slice(0, 3).join(", ")}` : "Digite o nome do template"
+    );
+
+  modal.addComponents(
+    new ActionRowBuilder().addComponents(input)
+  );
+
+  return modal;
+}
+
 function buildDeleteTemplateModal(guildId) {
   const modal = new ModalBuilder()
     .setCustomId("template_delete_modal")
@@ -766,22 +798,11 @@ client.on("interactionCreate", async interaction => {
     const guildId = interaction.guildId;
     const guildEvents = getGuildEvents(guildId);
 
-    // COMANDO /PAINEL (APENAS PARA QUEM USOU)
+    // COMANDO /PAINEL (DISPONÍVEL PARA TODOS, VISÍVEL APENAS PARA QUEM USOU)
     if (
       interaction.isChatInputCommand() &&
       interaction.commandName === "painel"
     ) {
-      if (
-        !interaction.memberPermissions?.has(
-          PermissionFlagsBits.ManageGuild
-        )
-      ) {
-        return interaction.reply({
-          content: "Você precisa ser administrador.",
-          flags: MessageFlags.Ephemeral
-        });
-      }
-
       return interaction.reply({
         ...makePanel(guildId),
         flags: MessageFlags.Ephemeral
@@ -806,6 +827,54 @@ client.on("interactionCreate", async interaction => {
       return interaction.showModal(
         buildTemplateModal(guildId)
       );
+    }
+
+    // BOTÃO VER TEMPLATE
+    if (
+      interaction.isButton() &&
+      interaction.customId === "template_view"
+    ) {
+      const templates = getGuildSettings(guildId).templates;
+      if (!Object.keys(templates).length) {
+        return interaction.reply({
+          content: "Não há nenhum template salvo neste servidor.",
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      return interaction.showModal(
+        buildViewTemplateModal(guildId)
+      );
+    }
+
+    // EXIBIR DETALHES DO TEMPLATE
+    if (
+      interaction.isModalSubmit() &&
+      interaction.customId === "template_view_modal"
+    ) {
+      const targetName = interaction.fields
+        .getTextInputValue("name")
+        .trim();
+
+      const tpl = findTemplate(guildId, targetName);
+      if (!tpl) {
+        return interaction.reply({
+          content: `Template "${targetName}" não encontrado neste servidor.`,
+          flags: MessageFlags.Ephemeral
+        });
+      }
+
+      const formattedClasses = formatClassesForInput(tpl.classes || []);
+      const details =
+        `📋 **Template:** ${tpl.name}\n` +
+        `🏷️ **Título padrão:** ${tpl.title || "_não definido_"}\n` +
+        `📝 **Descrição padrão:** ${tpl.description || "_não definida_"}\n` +
+        `⚔️ **Classes:**\n\`\`\`\n${formattedClasses || "_nenhuma_"}\n\`\`\``;
+
+      return interaction.reply({
+        content: details,
+        flags: MessageFlags.Ephemeral
+      });
     }
 
     // BOTÃO EXCLUIR TEMPLATE
