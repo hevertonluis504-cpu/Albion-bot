@@ -30,7 +30,27 @@ if (!TOKEN || !CLIENT_ID) {
 const client = new Client({
   intents: [GatewayIntentBits.Guilds]
 });
+client.on("error", error => {
+  console.error("ERRO CLIENT:", error);
+});
 
+client.on("shardError", error => {
+  console.error("ERRO WEBSOCKET:", error);
+});
+
+client.on("shardDisconnect", (event, id) => {
+  console.log("DESCONECTADO:", id);
+  console.log("CÓDIGO:", event.code);
+  console.log("MOTIVO:", event.reason);
+});
+
+client.on("shardReconnecting", id => {
+  console.log("TENTANDO RECONECTAR:", id);
+});
+
+client.on("shardReady", id => {
+  console.log("WEBSOCKET CONECTADO:", id);
+});
 // SERVIDOR HTTP PARA O RENDER
 const app = express();
 
