@@ -9,18 +9,15 @@ const {
 } = require("discord.js");
 
 const express = require("express");
-const dns = require("node:dns").promises;
-const tls = require("node:tls");
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
+const PORT = process.env.PORT || 10000;
 
 const GUILD_IDS = (process.env.GUILD_ID || "")
   .split(",")
   .map(id => id.trim())
   .filter(Boolean);
-
-const PORT = process.env.PORT || 10000;
 
 console.log("================================");
 console.log("ALBION CONTENTS - DIAGNÓSTICO");
@@ -31,7 +28,7 @@ console.log("Client ID configurado:", Boolean(CLIENT_ID));
 console.log("================================");
 
 if (!TOKEN || !CLIENT_ID) {
-  console.error("ERRO: Configure DISCORD_TOKEN e CLIENT_ID.");
+  console.error("Configure DISCORD_TOKEN e CLIENT_ID no Render.");
   process.exit(1);
 }
 
@@ -39,7 +36,7 @@ if (!TOKEN || !CLIENT_ID) {
 const app = express();
 
 app.get("/", (req, res) => {
-  res.send("ALBION CONTENTS - SERVIDOR ATIVO");
+  res.status(200).send("ALBION CONTENTS - SERVIDOR ATIVO");
 });
 
 app.get("/health", (req, res) => {
@@ -50,90 +47,16 @@ app.listen(PORT, () => {
   console.log("SERVIDOR HTTP ATIVO:", PORT);
 });
 
-// TESTE DNS
-async function testarDNS() {
-  console.log("\n1 - TESTANDO DNS...");
-
-  for (const host of ["discord.com", "gateway.discord.gg"]) {
-    try {
-      const resultado = await dns.lookup(host, { all: true });
-      console.log("DNS OK:", host, resultado);
-    } catch (erro) {
-      console.error("ERRO DNS:", host, erro.code, erro.message);
-    }
-  }
-}
-
-// TESTE TLS
-function testarTLS() {
-  return new Promise(resolve => {
-    console.log("\n2 - TESTANDO CONEXÃO TLS...");
-
-    const socket = tls.connect({
-      host: "gateway.discord.gg",
-      port: 443,
-      servername: "gateway.discord.gg",
-      timeout: 12000
-    });
-
-    socket.once("secureConnect", () => {
-      console.log("TLS CONECTADO!");
-      console.log("CERTIFICADO AUTORIZADO:", socket.authorized);
-      console.log("PROTOCOLO:", socket.getProtocol());
-      socket.end();
-      resolve();
-    });
-
-    socket.once("timeout", () => {
-      console.error("ERRO TLS: TEMPO ESGOTADO");
-      socket.destroy();
-      resolve();
-    });
-
-    socket.once("error", erro => {
-      console.error("ERRO TLS:", erro.code, erro.message);
-      resolve();
-    });
-  });
-}
-
 // CLIENTE DISCORD
 const client = new Client({
   intents: [GatewayIntentBits.Guilds]
 });
 
-// EVENTOS DE CONEXÃO
-client.on("shardConnecting", id => {
-  console.log("CONECTANDO AO GATEWAY:", id);
-});
-
-client.on("shardReady", id => {
-  console.log("WEBSOCKET CONECTADO:", id);
-});
-
-client.on("shardReconnecting", id => {
-  console.log("RECONECTANDO:", id);
-});
-
-client.on("shardDisconnect", (event, id) => {
-  console.log("DESCONECTADO:", id);
-  console.log("CÓDIGO:", event.code);
-  console.log("MOTIVO:", event.reason);
-});
-
-client.on("shardError", erro => {
-  console.error("ERRO WEBSOCKET:", erro);
-});
-
-client.on("error", erro => {
-  console.error("ERRO DISCORD:", erro);
-});
-
-// COMANDO /TESTE
+// COMANDO DE TESTE
 const commands = [
   new SlashCommandBuilder()
     .setName("teste")
-    .setDescription("Testa o Albion Contents.")
+    .setDescription("Testa o funcionamento do Albion Contents.")
     .toJSON()
 ];
 
@@ -141,22 +64,51 @@ const commands = [
 async function registrarComandos() {
   const rest = new REST({ version: "10" }).setToken(TOKEN);
 
-  if (GUILD_IDS.length) {
+  if (GUILD_IDS.length > 0) {
     for (const guildId of GUILD_IDS) {
       await rest.put(
         Routes.applicationGuildCommands(CLIENT_ID, guildId),
         { body: commands }
       );
-      console.log("COMANDO REGISTRADO:", guildId);
+
+      console.log("COMANDO /TESTE REGISTRADO:", guildId);
     }
   } else {
     await rest.put(
       Routes.applicationCommands(CLIENT_ID),
       { body: commands }
     );
-    console.log("COMANDO REGISTRADO GLOBALMENTE");
+
+    console.log("COMANDO /TESTE REGISTRADO GLOBALMENTE");
   }
 }
+
+// EVENTOS DO DISCORD
+client.on("shardConnecting", id => {
+  console.log("GATEWAY: INICIANDO CONEXÃO:", id);
+});
+
+client.on("shardReady", id => {
+  console.log("GATEWAY: CONECTADO:", id);
+});
+
+client.on("shardReconnecting", id => {
+  console.log("GATEWAY: RECONECTANDO:", id);
+});
+
+client.on("shardDisconnect", (event, id) => {
+  console.log("GATEWAY: DESCONECTADO:", id);
+  console.log("CÓDIGO:", event.code);
+  console.log("MOTIVO:", event.reason);
+});
+
+client.on("shardError", error => {
+  console.error("ERRO WEBSOCKET:", error);
+});
+
+client.on("error", error => {
+  console.error("ERRO DISCORD:", error);
+});
 
 // BOT PRONTO
 client.once("ready", async () => {
@@ -168,9 +120,9 @@ client.once("ready", async () => {
 
   try {
     await registrarComandos();
-    console.log("COMANDO /TESTE DISPONÍVEL!");
-  } catch (erro) {
-    console.error("ERRO AO REGISTRAR COMANDO:", erro);
+    console.log("/TESTE ESTÁ DISPONÍVEL!");
+  } catch (error) {
+    console.error("ERRO AO REGISTRAR COMANDOS:", error);
   }
 });
 
@@ -186,26 +138,89 @@ client.on("interactionCreate", async interaction => {
   }
 });
 
-// INICIALIZAÇÃO
-async function iniciar() {
-  await testarDNS();
-  await testarTLS();
+// TESTAR ENDPOINT NECESSÁRIO PARA O LOGIN
+async function testarGatewayAPI() {
+  console.log("\nTESTANDO API /gateway/bot...");
 
-  console.log("\n3 - SOLICITANDO LOGIN NO DISCORD...");
+  try {
+    const resposta = await fetch(
+      "https://discord.com/api/v10/gateway/bot",
+      {
+        headers: {
+          Authorization: `Bot ${TOKEN}`,
+          Accept: "application/json",
+          "User-Agent": "AlbionContentsBot/1.0"
+        },
+        signal: AbortSignal.timeout(20000)
+      }
+    );
+
+    const corpo = await resposta.text();
+
+    console.log("STATUS GATEWAY API:", resposta.status);
+    console.log(
+      "CONTENT-TYPE:",
+      resposta.headers.get("content-type")
+    );
+
+    if (resposta.status === 429) {
+      console.error("DISCORD LIMITOU AS SOLICITAÇÕES.");
+      console.error(
+        "RETRY-AFTER:",
+        resposta.headers.get("retry-after")
+      );
+      console.error("RESPOSTA:", corpo.slice(0, 500));
+      return false;
+    }
+
+    if (!resposta.ok) {
+      console.error("ERRO NA API:", corpo.slice(0, 500));
+      return false;
+    }
+
+    try {
+      const dados = JSON.parse(corpo);
+
+      console.log("API GATEWAY RESPONDEU CORRETAMENTE.");
+      console.log("URL DO GATEWAY RECEBIDA:", Boolean(dados.url));
+
+      return Boolean(dados.url);
+    } catch {
+      console.error("RESPOSTA NÃO É JSON:", corpo.slice(0, 500));
+      return false;
+    }
+  } catch (error) {
+    console.error("FALHA NA API GATEWAY:", error.name, error.message);
+    return false;
+  }
+}
+
+// INICIAR
+async function iniciar() {
+  const apiDisponivel = await testarGatewayAPI();
+
+  if (!apiDisponivel) {
+    console.error("LOGIN NÃO INICIADO: API GATEWAY INDISPONÍVEL.");
+    return;
+  }
+
+  console.log("\nSOLICITANDO LOGIN AO DISCORD...");
 
   const timeout = setTimeout(() => {
-    console.error("TEMPO ESGOTADO: LOGIN NÃO CONCLUÍDO EM 120 SEGUNDOS.");
+    console.error("TEMPO ESGOTADO: 120 SEGUNDOS SEM CONEXÃO.");
     process.exit(1);
   }, 120000);
 
-  client.once("ready", () => clearTimeout(timeout));
+  client.once("ready", () => {
+    clearTimeout(timeout);
+  });
 
   try {
     await client.login(TOKEN);
-    console.log("LOGIN CONCLUÍDO!");
-  } catch (erro) {
+    console.log("PROMESSA DE LOGIN CONCLUÍDA.");
+  } catch (error) {
     clearTimeout(timeout);
-    console.error("ERRO NO LOGIN:", erro);
+    console.error("ERRO AO FAZER LOGIN:", error);
     process.exit(1);
   }
 }
