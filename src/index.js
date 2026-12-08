@@ -1562,7 +1562,23 @@ client.on("shardReady", id => {
 client.on("warn", warning => {
   console.warn("⚠️ AVISO DISCORD:", warning);
 });
+client.on("debug", info => {
+  // Impede que o token seja exibido nos logs.
+  const safeInfo = TOKEN
+    ? info.split(TOKEN).join("[TOKEN OCULTO]")
+    : info;
 
+  if (/provided token/i.test(safeInfo)) {
+    console.log("🔐 Token recebido pelo Discord.js (oculto).");
+    return;
+  }
+
+  console.log("🔍 DISCORD DEBUG:", safeInfo);
+});
+
+client.on("invalidated", () => {
+  console.error("❌ A SESSÃO DO DISCORD FOI INVALIDADA.");
+});
 // INICIALIZAÇÃO
 
 async function start() {
@@ -1597,22 +1613,24 @@ async function start() {
 
     // CONEXÃO DO BOT
 
-    console.log("🔄 TENTANDO CONECTAR AO DISCORD...");
+   console.log("🔄 TENTANDO CONECTAR AO DISCORD...");
 
-    const loginTimeout = setTimeout(() => {
-      console.error(
-        "❌ A CONEXÃO COM O DISCORD NÃO FOI CONCLUÍDA EM 30 SEGUNDOS."
-      );
-      process.exit(1);
-    }, 30000);
+const loginTimeout = setTimeout(() => {
+  console.error(
+    "❌ LOGIN NÃO CONCLUÍDO APÓS 90 SEGUNDOS."
+  );
+  console.error(
+    "⚠️ Verifique os eventos de diagnóstico do Discord acima."
+  );
+  process.exit(1);
+}, 90000);
 
-    try {
-      await client.login(TOKEN);
-      console.log("✅ LOGIN DO DISCORD CONCLUÍDO.");
-    } finally {
-      clearTimeout(loginTimeout);
-    }
-
+try {
+  await client.login(TOKEN);
+  console.log("✅ LOGIN DO DISCORD CONCLUÍDO.");
+} finally {
+  clearTimeout(loginTimeout);
+}
   } catch (error) {
     console.error("=================================");
     console.error("❌ FALHA AO INICIAR O ALBION CONTENTS");
