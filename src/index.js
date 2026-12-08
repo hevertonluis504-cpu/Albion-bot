@@ -12,12 +12,17 @@ const express = require("express");
 
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
+
 const GUILD_IDS = (process.env.GUILD_ID || "")
   .split(",")
   .map(id => id.trim())
   .filter(Boolean);
 
 const PORT = process.env.PORT || 10000;
+
+// ======================================
+// CONFIGURAÇÃO INICIAL
+// ======================================
 
 console.log("================================");
 console.log("INICIANDO ALBION CONTENTS");
@@ -31,7 +36,10 @@ if (!TOKEN || !CLIENT_ID) {
   process.exit(1);
 }
 
+// ======================================
 // SERVIDOR HTTP DO RENDER
+// ======================================
+
 const app = express();
 
 app.get("/", (req, res) => {
@@ -46,43 +54,65 @@ app.listen(PORT, () => {
   console.log(`Servidor HTTP ativo na porta ${PORT}`);
 });
 
-// TESTE DIRETO DA API DO DISCORD
+// ======================================
+// TESTE DA API DO DISCORD
+// ======================================
+
 async function testarToken() {
   try {
-    console.log("TESTANDO TOKEN NA API DO DISCORD...");
+    console.log("TESTANDO ACESSO À API DO DISCORD...");
 
     const resposta = await fetch(
       "https://discord.com/api/v10/users/@me",
       {
         headers: {
-          Authorization: `Bot ${TOKEN}`
+          Authorization: `Bot ${TOKEN}`,
+          Accept: "application/json",
+          "User-Agent": "AlbionContentsBot/1.0"
         },
-        signal: AbortSignal.timeout(15000)
+        redirect: "manual",
+        signal: AbortSignal.timeout(20000)
       }
     );
 
-    const dados = await resposta.json();
+    const tipo = resposta.headers.get("content-type");
+    const corpo = await resposta.text();
 
-    console.log("STATUS DA API:", resposta.status);
+    console.log("STATUS HTTP:", resposta.status);
+    console.log("CONTENT-TYPE:", tipo);
+    console.log("REDIRECT:", resposta.headers.get("location"));
+    console.log("RESPOSTA:", corpo.slice(0, 500));
 
     if (resposta.ok) {
-      console.log("TOKEN ACEITO!");
-      console.log("NOME DO BOT:", dados.username);
-      console.log("ID DO BOT:", dados.id);
+      try {
+        const dados = JSON.parse(corpo);
+
+        console.log("TOKEN ACEITO!");
+        console.log("NOME:", dados.username);
+        console.log("ID:", dados.id);
+      } catch {
+        console.log("A RESPOSTA NÃO É JSON VÁLIDO.");
+      }
     } else {
-      console.error("TOKEN/API RETORNOU ERRO:", dados);
+      console.log("A API NÃO ACEITOU A SOLICITAÇÃO.");
     }
   } catch (erro) {
-    console.error("FALHA AO TESTAR API:", erro.message);
+    console.error("ERRO DE CONEXÃO:", erro.name, erro.message);
   }
 }
 
-// CRIAR CLIENTE DISCORD
+// ======================================
+// CLIENTE DISCORD
+// ======================================
+
 const client = new Client({
   intents: [GatewayIntentBits.Guilds]
 });
 
-// MONITORAMENTO DA CONEXÃO
+// ======================================
+// MONITORAMENTO
+// ======================================
+
 client.on("error", error => {
   console.error("ERRO CLIENT:", error);
 });
@@ -105,7 +135,10 @@ client.on("shardDisconnect", (event, id) => {
   console.log("MOTIVO:", event.reason);
 });
 
+// ======================================
 // COMANDO /TESTE
+// ======================================
+
 const commands = [
   new SlashCommandBuilder()
     .setName("teste")
@@ -113,7 +146,10 @@ const commands = [
     .toJSON()
 ];
 
-// REGISTRAR COMANDO
+// ======================================
+// REGISTRAR COMANDOS
+// ======================================
+
 async function registrarComandos() {
   const rest = new REST({ version: "10" }).setToken(TOKEN);
 
@@ -136,7 +172,10 @@ async function registrarComandos() {
   }
 }
 
+// ======================================
 // BOT CONECTADO
+// ======================================
+
 client.once("ready", async () => {
   console.log("================================");
   console.log("BOT CONECTADO AO DISCORD!");
@@ -152,7 +191,10 @@ client.once("ready", async () => {
   }
 });
 
-// INTERAÇÃO DO COMANDO
+// ======================================
+// INTERAÇÃO
+// ======================================
+
 client.on("interactionCreate", async interaction => {
   if (!interaction.isChatInputCommand()) return;
 
@@ -164,7 +206,10 @@ client.on("interactionCreate", async interaction => {
   }
 });
 
-// INICIAR
+// ======================================
+// INICIALIZAÇÃO
+// ======================================
+
 async function iniciar() {
   await testarToken();
 
@@ -175,7 +220,9 @@ async function iniciar() {
     process.exit(1);
   }, 90000);
 
-  client.once("ready", () => clearTimeout(timeout));
+  client.once("ready", () => {
+    clearTimeout(timeout);
+  });
 
   client.login(TOKEN)
     .then(() => {
