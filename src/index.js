@@ -268,7 +268,7 @@ function parseButtonEmoji(rawEmoji) {
 function formatClassesForInput(classes) {
   return classes
     .map(c =>
-      c.limit ? `${c.emoji} | ${c.name} | ${c.limit}` : `${c.emoji} | ${c.name}`
+      c.limit ? `${c.emoji} ${c.name} ${c.limit}` : `${c.emoji} ${c.name}`
     )
     .join("\n");
 }
@@ -303,6 +303,7 @@ function makePanel(guildId) {
       "⚙️ Configurar classes padrão do servidor.\n\n" +
       `📋 **Templates salvos:**\n${templatesText}\n\n` +
       "💡 Dicas:\n" +
+      "• Escreva as classes como `EMOJI NOME VAGAS` (ex: `FULGURANTE DPS 5` ou `🛡️ TANK 2`).\n" +
       "• Emojis do servidor podem ser escritos direto como `FULGURANTE` ou `:FULGURANTE:`.\n" +
       "• Para usar um template ao criar evento, inclua `[template:Nome]` na descrição.\n\n" +
       "Escolha uma opção abaixo."
@@ -361,27 +362,62 @@ function parseClasses(raw, guild = null) {
   }
 
   return lines.map(line => {
-    const parts = line.split("|").map(part => part.trim());
-
-    if (parts.length < 2 || parts.length > 3 || !parts[0] || !parts[1]) {
-      throw new Error(
-        `Formato inválido: "${line}". Use emoji | nome ou emoji | nome | vagas.`
-      );
-    }
-
-    const [rawEmoji, name, limitRaw] = parts;
-    const emoji = resolveEmojiInput(rawEmoji, guild);
+    let rawEmoji = "";
+    let name = "";
     let limit = null;
 
-    if (limitRaw !== undefined && limitRaw !== "") {
-      if (!/^\d+$/.test(limitRaw) || Number(limitRaw) <= 0) {
+    // Compatibilidade caso alguém ainda use o separador antigo "|"
+    if (line.includes("|")) {
+      const parts = line.split("|").map(part => part.trim());
+      if (parts.length < 2 || parts.length > 3 || !parts[0] || !parts[1]) {
         throw new Error(
-          `Limite inválido na classe "${name}": "${limitRaw}". Informe um número inteiro maior que 0.`
+          `Formato inválido: "${line}". Use: EMOJI NOME VAGAS (ex: FULGURANTE DPS 5).`
         );
       }
 
-      limit = Number(limitRaw);
+      rawEmoji = parts[0];
+      name = parts[1];
+
+      if (parts[2] !== undefined && parts[2] !== "") {
+        if (!/^\d+$/.test(parts[2]) || Number(parts[2]) <= 0) {
+          throw new Error(
+            `Limite inválido na classe "${name}": "${parts[2]}". Informe um número inteiro maior que 0.`
+          );
+        }
+        limit = Number(parts[2]);
+      }
+    } else {
+      const tokens = line.split(/\s+/).filter(Boolean);
+
+      if (tokens.length < 2) {
+        throw new Error(
+          `Formato inválido: "${line}". Digite o emoji e o nome da classe (ex: FULGURANTE DPS 5).`
+        );
+      }
+
+      const lastToken = tokens[tokens.length - 1];
+      if (/^\d+$/.test(lastToken)) {
+        const parsedLimit = Number(lastToken);
+        if (parsedLimit <= 0) {
+          throw new Error(
+            `Limite inválido na classe "${line}": "${lastToken}". Informe um número maior que 0.`
+          );
+        }
+        limit = parsedLimit;
+        tokens.pop();
+      }
+
+      if (tokens.length < 2) {
+        throw new Error(
+          `Informe o emoji e o nome da classe em: "${line}". Ex: 🛡️ TANK 2`
+        );
+      }
+
+      rawEmoji = tokens[0];
+      name = tokens.slice(1).join(" ");
     }
+
+    const emoji = resolveEmojiInput(rawEmoji, guild);
 
     return {
       emoji,
@@ -544,10 +580,10 @@ function buildModal(customId, guildId, event = null) {
     ],
     [
       "classes",
-      "Classes (emoji | nome | vagas opcional)",
+      "Classes (emoji nome vagas opcional)",
       TextInputStyle.Paragraph,
       event ? formatClassesForInput(event.classes) : defaultClassesText,
-      "FULGURANTE | DPS | 5\n🛡️ | TANK | 1\n💚 | HEALER | 2",
+      "FULGURANTE DPS 5\n🛡️ TANK 1\n💚 HEALER 2",
       true
     ]
   ];
@@ -618,10 +654,10 @@ function buildTemplateModal(guildId) {
     ],
     [
       "classes",
-      "Classes (emoji | nome | vagas opcional)",
+      "Classes (emoji nome vagas opcional)",
       TextInputStyle.Paragraph,
       defaultClassesText,
-      "FULGURANTE | DPS | 5\n🛡️ | TANK | 1\n💚 | HEALER | 2",
+      "FULGURANTE DPS 5\n🛡️ TANK 1\n💚 HEALER 2",
       true
     ]
   ];
@@ -715,13 +751,13 @@ function buildSettingsModal(guildId) {
 
   const input = new TextInputBuilder()
     .setCustomId("classes")
-    .setLabel("Classes padrão (emoji | nome | vagas)")
+    .setLabel("Classes padrão (emoji nome vagas opcional)")
     .setStyle(TextInputStyle.Paragraph)
     .setRequired(true)
     .setMaxLength(1000)
     .setValue(formatClassesForInput(getGuildSettings(guildId).classes))
     .setPlaceholder(
-      "FULGURANTE | DPS | 5\n🛡️ | TANK | 1\n💚 | HEALER | 2"
+      "FULGURANTE DPS 5\n🛡️ TANK 1\n💚 HEALER 2"
     );
 
   modal.addComponents(
