@@ -150,7 +150,17 @@ async function start() {
       clearTimeout(timeout);
     });
 
-    await client.login(TOKEN);
+   console.log("1 - Antes do login");
+
+client.login(TOKEN)
+  .then(() => {
+    console.log("2 - Login iniciado com sucesso");
+  })
+  .catch(error => {
+    console.error("ERRO NO LOGIN:", error);
+  });
+
+console.log("3 - Depois de solicitar o login");
 
     console.log("Login solicitado ao Discord.");
 
