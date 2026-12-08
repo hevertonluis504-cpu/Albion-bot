@@ -1508,7 +1508,11 @@ app.listen(PORT, () => {
 // INICIALIZAÇÃO DO BOT
 
 client.once("ready", async () => {
-  console.log(`✅ BOT CONECTADO AO DISCORD: ${client.user.tag}`);
+  console.log("=================================");
+  console.log("✅ BOT CONECTADO AO DISCORD!");
+  console.log(`🤖 Nome: ${client.user.tag}`);
+  console.log(`🆔 ID: ${client.user.id}`);
+  console.log("=================================");
 
   try {
     await registerCommands();
@@ -1518,11 +1522,17 @@ client.once("ready", async () => {
   }
 
   setInterval(() => {
-    checkEventNotifications();
+    checkEventNotifications().catch(error => {
+      console.error("❌ ERRO NAS NOTIFICAÇÕES:", error);
+    });
   }, 30 * 1000);
 
-  checkEventNotifications();
+  checkEventNotifications().catch(error => {
+    console.error("❌ ERRO NAS NOTIFICAÇÕES:", error);
+  });
 });
+
+// MONITORAMENTO DA CONEXÃO
 
 client.on("error", error => {
   console.error("❌ ERRO DO DISCORD:", error);
@@ -1533,7 +1543,12 @@ client.on("shardError", error => {
 });
 
 client.on("shardDisconnect", (event, id) => {
-  console.error("⚠️ DISCORD DESCONECTOU:", id, event.code, event.reason);
+  console.error(
+    "⚠️ DISCORD DESCONECTOU:",
+    id,
+    event.code,
+    event.reason
+  );
 });
 
 client.on("shardReconnecting", id => {
@@ -1548,59 +1563,89 @@ client.on("warn", warning => {
   console.warn("⚠️ AVISO DISCORD:", warning);
 });
 
+// INICIALIZAÇÃO
 
 async function start() {
   try {
-    
-client.on("debug", (info) => {
-  console.log("🔍 DISCORD DEBUG:", info);
-});
-
-client.on("error", (error) => {
-  console.error("❌ ERRO DO DISCORD:", error);
-});
-
-client.on("shardError", (error) => {
-  console.error("❌ ERRO DE CONEXÃO:", error);
-});
-
-client.on("shardDisconnect", (event, id) => {
-  console.error("⚠️ DISCORD DESCONECTOU:", id, event.code, event.reason);
-});
-
-client.on("shardReady", (id) => {
-  console.log("✅ DISCORD CONECTADO:", id);
-});
-
     console.log("=================================");
     console.log("🔄 INICIANDO ALBION CONTENTS...");
     console.log("=================================");
 
-    console.log("🔎 Verificando configurações...");
+    console.log("🔎 VERIFICANDO CONFIGURAÇÕES...");
     console.log("DISCORD_TOKEN configurado:", Boolean(TOKEN));
     console.log("CLIENT_ID configurado:", Boolean(CLIENT_ID));
-    console.log("DATABASE_URL configurado:", Boolean(process.env.DATABASE_URL));
-    console.log("Versão discord.js:", require("discord.js").version);
+    console.log("DATABASE_URL configurado:", Boolean(DATABASE_URL));
+    console.log("Discord.js:", require("discord.js").version);
 
     if (!TOKEN) {
-      throw new Error("DISCORD_TOKEN não está configurado no Render.");
+      throw new Error("DISCORD_TOKEN não configurado.");
     }
 
     if (!CLIENT_ID) {
-      throw new Error("CLIENT_ID não está configurado no Render.");
+      throw new Error("CLIENT_ID não configurado.");
     }
 
-    console.log("🔄 Conectando ao banco de dados...");
+    if (!DATABASE_URL) {
+      throw new Error("DATABASE_URL não configurado.");
+    }
+
+    console.log("🔄 CONECTANDO AO BANCO NEON...");
     await initDatabase();
-    console.log("✅ Banco de dados conectado.");
+    console.log("✅ BANCO NEON CONECTADO.");
 
-    console.log("🔄 Tentando conectar ao Discord...");
-    await client.login(TOKEN);
+    // TESTE DE ACESSO AO GATEWAY DO DISCORD
 
-    console.log("✅ LOGIN DO DISCORD CONCLUÍDO.");
+    console.log("🔎 TESTANDO ACESSO AO GATEWAY...");
+
+    const controller = new AbortController();
+
+    const gatewayTimeout = setTimeout(() => {
+      controller.abort();
+    }, 15000);
+
+    try {
+      const response = await fetch(
+        "https://discord.com/api/v10/gateway",
+        {
+          signal: controller.signal
+        }
+      );
+
+      console.log("🌐 RESPOSTA DO GATEWAY:", response.status);
+      console.log("🌐 RESULTADO:", await response.text());
+
+      if (!response.ok) {
+        throw new Error(
+          `Gateway respondeu com HTTP ${response.status}`
+        );
+      }
+
+    } finally {
+      clearTimeout(gatewayTimeout);
+    }
+
+    // CONEXÃO DO BOT
+
+    console.log("🔄 TENTANDO CONECTAR AO DISCORD...");
+
+    const loginTimeout = setTimeout(() => {
+      console.error(
+        "❌ A CONEXÃO COM O DISCORD NÃO FOI CONCLUÍDA EM 30 SEGUNDOS."
+      );
+      process.exit(1);
+    }, 30000);
+
+    try {
+      await client.login(TOKEN);
+      console.log("✅ LOGIN DO DISCORD CONCLUÍDO.");
+    } finally {
+      clearTimeout(loginTimeout);
+    }
 
   } catch (error) {
-    console.error("❌ ERRO AO INICIAR O BOT:");
+    console.error("=================================");
+    console.error("❌ FALHA AO INICIAR O ALBION CONTENTS");
+    console.error("=================================");
     console.error(error);
     process.exit(1);
   }
