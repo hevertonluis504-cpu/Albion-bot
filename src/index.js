@@ -1551,6 +1551,27 @@ client.on("warn", warning => {
 
 async function start() {
   try {
+    
+client.on("debug", (info) => {
+  console.log("🔍 DISCORD DEBUG:", info);
+});
+
+client.on("error", (error) => {
+  console.error("❌ ERRO DO DISCORD:", error);
+});
+
+client.on("shardError", (error) => {
+  console.error("❌ ERRO DE CONEXÃO:", error);
+});
+
+client.on("shardDisconnect", (event, id) => {
+  console.error("⚠️ DISCORD DESCONECTOU:", id, event.code, event.reason);
+});
+
+client.on("shardReady", (id) => {
+  console.log("✅ DISCORD CONECTADO:", id);
+});
+
     console.log("=================================");
     console.log("🔄 INICIANDO ALBION CONTENTS...");
     console.log("=================================");
