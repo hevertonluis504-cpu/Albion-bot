@@ -1504,7 +1504,7 @@ app.listen(PORT, () => {
 });
 
 // INICIALIZAÇÃO DO BOT
-client.once("clientReady", async () => {
+client.once("ready", async () => {
   console.log(`Bot conectado como ${client.user.tag}`);
 
   try {
