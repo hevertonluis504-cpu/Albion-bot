@@ -1506,6 +1506,7 @@ app.listen(PORT, () => {
 // INICIALIZAÇÃO DO BOT
 
 // INICIALIZAÇÃO DO BOT
+
 client.once("ready", async () => {
   console.log(`✅ BOT CONECTADO AO DISCORD: ${client.user.tag}`);
 
@@ -1516,7 +1517,10 @@ client.once("ready", async () => {
     console.error("❌ ERRO AO REGISTRAR COMANDOS:", error);
   }
 
-  setInterval(checkEventNotifications, 30 * 1000);
+  setInterval(() => {
+    checkEventNotifications();
+  }, 30 * 1000);
+
   checkEventNotifications();
 });
 
@@ -1525,7 +1529,23 @@ client.on("error", error => {
 });
 
 client.on("shardError", error => {
-  console.error("❌ ERRO NA CONEXÃO WEBSOCKET:", error);
+  console.error("❌ ERRO WEBSOCKET:", error);
+});
+
+client.on("shardDisconnect", (event, id) => {
+  console.error("⚠️ DISCORD DESCONECTOU:", id, event.code, event.reason);
+});
+
+client.on("shardReconnecting", id => {
+  console.log("🔄 TENTANDO RECONECTAR AO DISCORD:", id);
+});
+
+client.on("shardReady", id => {
+  console.log("✅ CONEXÃO DO DISCORD ESTABELECIDA:", id);
+});
+
+client.on("warn", warning => {
+  console.warn("⚠️ AVISO DISCORD:", warning);
 });
 
 async function start() {
@@ -1536,7 +1556,7 @@ async function start() {
     console.log("🔄 Tentando conectar ao Discord...");
     await client.login(TOKEN);
 
-    console.log("✅ Login do Discord concluído.");
+    console.log("✅ LOGIN DO DISCORD CONCLUÍDO.");
   } catch (error) {
     console.error("❌ FALHA AO INICIAR O BOT:", error);
     process.exit(1);
