@@ -1548,17 +1548,39 @@ client.on("warn", warning => {
   console.warn("⚠️ AVISO DISCORD:", warning);
 });
 
+
 async function start() {
   try {
+    console.log("=================================");
+    console.log("🔄 INICIANDO ALBION CONTENTS...");
+    console.log("=================================");
+
+    console.log("🔎 Verificando configurações...");
+    console.log("DISCORD_TOKEN configurado:", Boolean(TOKEN));
+    console.log("CLIENT_ID configurado:", Boolean(CLIENT_ID));
+    console.log("DATABASE_URL configurado:", Boolean(process.env.DATABASE_URL));
+    console.log("Versão discord.js:", require("discord.js").version);
+
+    if (!TOKEN) {
+      throw new Error("DISCORD_TOKEN não está configurado no Render.");
+    }
+
+    if (!CLIENT_ID) {
+      throw new Error("CLIENT_ID não está configurado no Render.");
+    }
+
     console.log("🔄 Conectando ao banco de dados...");
     await initDatabase();
+    console.log("✅ Banco de dados conectado.");
 
     console.log("🔄 Tentando conectar ao Discord...");
     await client.login(TOKEN);
 
     console.log("✅ LOGIN DO DISCORD CONCLUÍDO.");
+
   } catch (error) {
-    console.error("❌ FALHA AO INICIAR O BOT:", error);
+    console.error("❌ ERRO AO INICIAR O BOT:");
+    console.error(error);
     process.exit(1);
   }
 }
