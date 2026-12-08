@@ -1593,36 +1593,7 @@ async function start() {
     await initDatabase();
     console.log("✅ BANCO NEON CONECTADO.");
 
-    // TESTE DE ACESSO AO GATEWAY DO DISCORD
 
-    console.log("🔎 TESTANDO ACESSO AO GATEWAY...");
-
-    const controller = new AbortController();
-
-    const gatewayTimeout = setTimeout(() => {
-      controller.abort();
-    }, 15000);
-
-    try {
-      const response = await fetch(
-        "https://discord.com/api/v10/gateway",
-        {
-          signal: controller.signal
-        }
-      );
-
-      console.log("🌐 RESPOSTA DO GATEWAY:", response.status);
-      console.log("🌐 RESULTADO:", await response.text());
-
-      if (!response.ok) {
-        throw new Error(
-          `Gateway respondeu com HTTP ${response.status}`
-        );
-      }
-
-    } finally {
-      clearTimeout(gatewayTimeout);
-    }
 
     // CONEXÃO DO BOT
 
