@@ -8,9 +8,18 @@ const {
 const express = require("express");
 const { Pool } = require("pg");
 
-const TOKEN = process.env.DISCORD_TOKEN;
-const CLIENT_ID = process.env.CLIENT_ID;
-const DATABASE_URL = process.env.DATABASE_URL;
+// Evita quedas silenciosas e mostra erros reais nos logs do Render
+process.on("unhandledRejection", err => {
+  console.error("Unhandled Rejection:", err);
+});
+
+process.on("uncaughtException", err => {
+  console.error("Uncaught Exception:", err);
+});
+
+const TOKEN = (process.env.DISCORD_TOKEN || "").trim();
+const CLIENT_ID = (process.env.CLIENT_ID || "").trim();
+const DATABASE_URL = (process.env.DATABASE_URL || "").trim();
 const GUILD_IDS = (process.env.GUILD_ID || "")
   .split(",")
   .map(id => id.trim())
@@ -26,6 +35,10 @@ if (!TOKEN || !CLIENT_ID || !DATABASE_URL) {
 const pool = new Pool({
   connectionString: DATABASE_URL,
   ssl: { rejectUnauthorized: false }
+});
+
+pool.on("error", err => {
+  console.error("Erro inesperado no pool do PostgreSQL:", err.message);
 });
 
 const defaultClasses = [
@@ -160,6 +173,22 @@ const client = new Client({
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildEmojisAndStickers
   ]
+});
+
+client.on("error", err => {
+  console.error("Erro no cliente Discord:", err);
+});
+
+client.on("warn", info => {
+  console.warn("Aviso do cliente Discord:", info);
+});
+
+client.on("shardDisconnect", (event, shardId) => {
+  console.warn(`Shard ${shardId} desconectada (código ${event.code}).`);
+});
+
+client.on("shardReconnecting", shardId => {
+  console.log(`Shard ${shardId} reconectando ao Discord...`);
 });
 
 const commands = [
@@ -1532,7 +1561,11 @@ app.get("/", (_req, res) => {
 });
 
 app.get("/health", (_req, res) => {
-  res.status(200).send("ok");
+  res.status(200).json({
+    status: "ok",
+    botReady: client.isReady(),
+    uptime: Math.floor(process.uptime())
+  });
 });
 
 app.listen(PORT, () => {
@@ -1557,6 +1590,7 @@ client.once("clientReady", async () => {
 async function start() {
   try {
     await initDatabase();
+    console.log("Tentando conectar no Discord...");
     await client.login(TOKEN);
   } catch (error) {
     console.error("Falha ao iniciar o bot:", error);
